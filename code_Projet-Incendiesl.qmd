@@ -1,0 +1,1043 @@
+---
+title: "Programme R — Météorologie et surface brûlée des incendies"
+subtitle: "Sujet 10 — Cellules de code et graphiques associés au rapport LaTeX"
+author: "Lucie Goncalves, Anna Ausseil, Cléo Quarez"
+lang: fr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-title: "Liste des cellules"
+    code-fold: false
+    embed-resources: true
+    theme: cosmo
+editor: source
+execute:
+  warning: false
+  message: false
+---
+
+# 2 — Préparation et visualisation des données
+
+## 2.1 Surface brûlée et seuil de 1 hectare
+
+### Cellule 2.1.1 — Chargement des packages et lecture du fichier CSV
+
+```{r}
+
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(cluster)   # calcul de silhouette pour la classification.
+
+set.seed(123) ## cela fixe le point de départ au hasard, donc chaque sample() donnera toujours les même tirages.
+theme_set(theme_minimal())
+
+#feux <- read.csv("forest+fires/forestfires.csv")
+feux <- read.csv(file.choose())
+dim(feux)
+
+# Réorganise nos variable "Month" et "Day" par ordre chronologique du calendrier pour pouvoir les utiliser par la suite (sinon R les classerai dans l'ordre alphabétique).
+feux$month <- factor(feux$month,
+                     levels = c("jan","feb","mar","apr","may","jun",
+                                "jul","aug","sep","oct","nov","dec"))
+feux$day   <- factor(feux$day,
+                     levels = c("mon","tue","wed","thu","fri","sat","sun"))
+
+
+#On créé deux vecteurs : celui des variables météorologique et celui des indices FWI :
+vars_meteo <- c("temp", "RH", "wind", "rain")
+vars_fwi   <- c("FFMC", "DMC", "DC", "ISI")
+
+#Vérifions s'il y a des valeurs manquantes :
+print("Récapitulatif des valeurs manquantes par variable :")
+colSums(is.na(feux))
+
+# Première visualisation : répartition des surfaces brûlées (proportions, médiane, moyenne, quantiles)
+
+print("Répartition des feux selon leur surface :")
+n_groupe1 <- sum(feux$area == 0)# nombre de feux du groupe 1
+n_groupe2 <- sum(feux$area > 0 & feux$area <= 1)# nombre de feux du groupe 2
+n_groupe3 <- sum(feux$area > 1) # nombre de feux du groupe 3
+part_groupe1 <- round(mean(feux$area == 0), 3) # groupe 1 : surface nulle (< 100 m²)
+part_groupe2 <- round(mean(feux$area > 0 & feux$area <= 1), 3)# groupe 2 : entre 100 m² et 1 ha
+part_groupe3 <- round(mean(feux$area > 1), 3) # groupe 3 : plus de 1 ha (grands feux)
+cat("Groupe 1 (< 100 m²):", n_groupe1, "feux, soit", part_groupe1, "\n")
+cat("Groupe 2 (100 m² à 1 ha) :", n_groupe2, "feux, soit", part_groupe2, "\n")
+cat("Groupe 3 (> 1 ha):", n_groupe3, "feux, soit", part_groupe3, "\n")
+
+print("Asymétrie de la surface brûlée : comparaison de la médiane, de la moyenne et des quantiles")
+mediane_ha     <- median(feux$area) # la moitié des feux brûlent au plus cette surface
+moyenne_ha     <- round(mean(feux$area), 2) # bien plus grande que la médiane -> asymétrie
+quantile_90_ha <- round(quantile(feux$area, 0.90), 2) # 90 % des feux sont en dessous de cette valeur
+quantile_95_ha <- round(quantile(feux$area, 0.95), 2) # 95 % des feux sont en dessous de cette valeur
+maximum_ha <- max(feux$area) # la plus grande surface brûlée
+cat("Médiane :", mediane_ha, "ha\n")
+cat("Moyenne :", moyenne_ha, "ha\n")
+cat("Quantile 90 %:", quantile_90_ha, "ha\n")
+cat("Quantile 95 %:", quantile_95_ha, "ha\n")
+cat("Maximum :", maximum_ha, "ha\n")
+
+```
+
+On remarque une moyenne très supérieure à la médiane. La distribution semble être étirée vers les grandes valeurs (Vérification par les quantiles validée).
+
+### Cellule 2.1.2 — Définition des petits feux et des grands feux
+
+Nos petits feux seront les feux de surface inférieure ou égale à 1 hectar, nos grands feux dépasseront 1 hectar.
+
+Ici, on crée donc la variable binaire que nous chercheront à prédire. (en partie D).
+
+```{r}
+
+feux$grand_feu <- as.integer(feux$area > 1)   #Pour chaque feu >1 hectar, as.interger() associe 1, sinon 0 (True/False)
+#c'est la variable à expliquer de la régression logistique 
+
+# Couleurs et légendes utilisées pour l'affichage des graphiques
+couleurs_feux <- c("0" = "grey70", "1" = "firebrick")
+labels_feux   <- c("0" = "Petit feu (<= 1 ha)", "1" = "Grand feu (> 1 ha)")
+
+table(feux$grand_feu) #compte combien de lignes valent 0 et combien valent 1
+```
+
+On obtient 274 petits feux et 243 grands feux.
+
+### Cellule 2.1.3 — Transformation logarithmique `log(area + 1)` et comparaison visuelle
+
+Les surfaces sont très asymétriques (beaucoup de petites valeurs, quelques énormes). Le logarithme "resserre" la distribution.
+
+```{r}
+feux$log_area1 <- log(feux$area + 1) #nouvelle colonne log_area, bcp de feu ont area=0 et log(0)= indéfini donc on ajoute +1
+
+par(mfrow = c(1, 2)) #2 graphiques côte à côte.
+
+#On créé deux histogrammes (à titre comparatif pour illustrer nos propos) qui permettent de visualiser la répartition expliquée en cellule 0.1.
+hist(feux$area, breaks = 40, col = "grey75", border = "white",
+     main = "Surface brute (517 feux)",
+     xlab = "Surface brûlée (ha)", ylab = "Nombre de feux")
+hist(feux$log_area1, breaks = 40, col = "firebrick", border = "white",
+     main = "Transformation log(area + 1)",
+     xlab = "log(area + 1)", ylab = "Nombre de feux")
+par(mfrow = c(1, 1))
+```
+
+## 2.2 Distribution des variables explicatives
+
+### Cellule 2.2.1 — Nombre de feux survenus sous la pluie
+
+```{r}
+cat("Feux avec pluie > 0 :", sum(feux$rain > 0), "sur", nrow(feux), "feux\n") #on compte les feux survenus avec une pluie non nulle et on donne le total des lignes
+```
+
+Seuls 8 feux sur 517 se sont produits sous la pluie : la variable "rain" est presque toujours nulle et apporte donc très peu d'information.
+
+### Cellule 2.2.2 — Histogrammes de distribution des variables numériques
+
+Ici on trace un histogramme par variable pour voir comment les feux se répartissent selon les conditions du jour.
+
+```{r}
+#| fig-height: 7
+feux %>%
+  select(all_of(c(vars_meteo, vars_fwi, "area"))) %>% #on garde seulement 9 colonnes, météo, FWI et surface
+  pivot_longer(everything(), names_to = "variable", values_to = "valeur") %>% #passe du format large au format long, pour graphe
+  ggplot(aes(valeur)) +
+  geom_histogram(bins = 30, fill = "steelblue", colour = "white") +
+  facet_wrap(~ variable, scales = "free") + #découpe en un panneau par variable, chaque panneau a ses propres échelles (indispensable car les unités sont différentes)
+  labs(title = "Distribution des variables météorologiques, des indices FWI et de la surface",
+       x = NULL, y = "Nombre de feux")
+
+
+#Calcul de la médiane de DC pour chaque mois (utile pour comprendre l'histogramme des mois)
+round(tapply(feux$DC, feux$month, median), 1) 
+```
+
+La température est en cloche, l'humidité est décalée vers le sec, la pluie est presque toujours à 0. DC est bas en hiver et au printemps (environ 81 en mars) puis monte tout l'été jusqu'à son maximum en septembre (729) : la sécheresse du sol s'accumule au fil de la saison.
+
+### Cellule 2.2.3 — Boxplots des variables centrées-réduites
+
+Ici on centre-réduit les variables pour les mettre sur la même échelle et repérer les valeurs extrêmes.
+
+```{r}
+z_df <- as.data.frame(scale(feux[, c(vars_meteo, vars_fwi)])) #feux[...] garde les 8 colonnes météo et FWI, variables centrées réduites
+z_df %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "z") %>% #une ligne par couple (variable, valeur centrée-réduite)
+  ggplot(aes(variable, z)) +
+  geom_boxplot(fill = "lightblue", outlier.colour = "firebrick") + #une boîte à moustache par variable (boîte=quartile, trait=médiane, points aberrants en rouge)
+  coord_flip() + #on retourne le graphique pour rendre le nom des variables plus lisibles
+  labs(title = "Comparaison des valeurs extrêmes (variables centrées-réduites)",
+       x = NULL, y = "Écart à la moyenne (en écarts-types)")
+```
+
+Seules la pluie, ISI et FFMC ont des valeurs très extrêmes. On les garde, ce sont de vraies journées.
+
+# 3 — Quelles configurations météorologiques caractérisent les feux ?
+
+## 3.1 Quand et où les feux surviennent-ils ?
+
+### Cellule 3.1.1 — Nombre d'incendies enregistrés par mois
+
+Diagramme en barres du nombre de feux pour chaque mois.
+
+```{r}
+ggplot(feux, aes(month)) +
+  geom_bar(fill = "firebrick") +
+  geom_text(stat = "count", aes(label = after_stat(count)), vjust = -0.3, size = 3) +
+  scale_x_discrete(drop = FALSE) +
+  labs(title = "Nombre d'incendies enregistrés par mois", x = "Mois", y = "Nombre de feux")
+```
+
+
+### Cellule 3.1.2 — Carte du nombre d'incendies par case de la grille
+
+Ici on compte les feux dans chaque case (X,Y) du parc et on les affiche dans une carte.
+
+```{r}
+comptage <- feux %>% count(X, Y) #on regroupe par case et on compte, on obtient un tableau
+ggplot(comptage, aes(X, Y, fill = n)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = n), size = 3) +
+  scale_fill_gradient(low = "lightyellow", high = "red", name = "Nb de feux") +
+  scale_x_continuous(breaks = 1:9) +
+  scale_y_reverse(breaks = 1:9) +
+  coord_fixed() +
+  labs(title = "Nombre d'incendies par case de la grille du parc (9 x 9)",
+       x = "Coordonnée X", y = "Coordonnée Y")
+```
+
+## 3.2 Météo observée lors des feux
+
+### Cellule 3.2.1 — Résumé statistique et boxplots mensuels des quatre variables météo
+
+Ici on veut résumer la météo observée lors des feux, puis la comparer d'un mois à l'autre.
+
+```{r}
+summary(feux[, vars_meteo])
+
+feux %>%
+  select(month, all_of(vars_meteo)) %>% #on garde la colonne du mois et les 4 variables météo
+  pivot_longer(-month, names_to = "variable", values_to = "valeur") %>% #on passe en format long toutes les colonnes sauf month, chaque ligne devient un triplet (mois, variable, valeur)
+  ggplot(aes(month, valeur)) +
+  geom_boxplot(fill = "lightblue") +
+  facet_wrap(~ variable, scales = "free_y") +
+  labs(title = "Conditions météorologiques observées selon le mois", x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## 3.3 Liens entre les variables
+
+### Cellule 3.3.1 — Matrice des corrélations entre météo et indices FWI
+
+Ici on calcule les corrélations entre les variables météo et les indices FWI pour voir lesquelles varient ensemble.
+
+```{r}
+cm <- cor(feux[, c(vars_meteo, vars_fwi)]) #calcule la matrice des corrélations
+as.data.frame(as.table(cm)) %>% #ici on convertit la matrice en un tableau long à 3 colonnes Var1, Var2 (les 2 variables comparées) et Freq(la corrélation)
+  ggplot(aes(Var1, Var2, fill = Freq)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = round(Freq, 2)), size = 3) +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "firebrick", #bleu pour les corrélations négatives, blanc autour de 0 et rouge pour les positives
+                       limits = c(-1, 1), name = "Corrélation") +
+  labs(title = "Corrélations entre variables météorologiques et indices FWI",
+       x = NULL, y = NULL)
+```
+
+## 3.4 Analyse en composantes principales
+
+### Cellule 3.4.1 — ACP normée sur les quatre variables météo et variance expliquée
+
+Ici on fait une ACP sur les 4 variables météo pour résumer leurs liens en quelques axes.
+
+```{r}
+acp <- prcomp(feux[, vars_meteo], scale. = TRUE) #ACP standardisée
+
+vp  <- acp$sdev^2 #On place dans vp la variance portée par chaque axe
+pev <- 100 * vp / sum(vp) #part de variance de chaque axe en pourcentage 
+
+data.frame(
+  axe          = paste0("Axe ", seq_along(vp)),
+  variance_pct = round(pev, 2),
+  cumul_pct    = round(cumsum(pev), 2)
+)
+
+seuil_var <- 90
+nb_axes90 <- 1
+while (nb_axes90 < length(pev) && sum(pev[1:nb_axes90]) < seuil_var) { #boucle, tant qu'on n'a pas utilisé tous les axes et que la variance cumulée des nb_axes90 premiers axes est sous 90%, on ajoute 
+  nb_axes90 <- nb_axes90 + 1                                           #un axe de plus.
+}
+cat("Les 3 premiers axes conservent déjà", round(sum(pev[1:3]), 2),
+    "% de la variance ; il faut", nb_axes90, "axes pour dépasser strictement", seuil_var, "%.\n")
+
+round(acp$rotation, 3)
+
+```
+
+### Cellule 3.4.2 — Cercle des corrélations (météo active et indices FWI illustratifs)
+
+Ici on montre comment chaque variable se relie aux 2 premiers axes. Les variables météo ont servi à construire l'ACP et les FWI sont seulement projetées.
+
+```{r}
+sc <- as.data.frame(acp$x) #récupère les coordonnées des 517 feux sur les axes (colonnes PC1 à PC4) sous forme de tableau
+
+cor_act <- cor(feux[, vars_meteo], sc[, 1:2]) #corrélation de chaque variable météo avec PC1 et PC2, coordonnées des flèches
+cor_sup <- cor(feux[, vars_fwi],   sc[, 1:2]) #pareil pour les FWI, elles n'ont pas participé à l'ACP, on regarde où elles tomberaient, variables supplémentaires 
+
+cercle <- rbind( 
+  data.frame(var = rownames(cor_act), PC1 = cor_act[, 1], PC2 = cor_act[, 2], #tableau variables actives
+             type = "Active (météo)"),
+  data.frame(var = rownames(cor_sup), PC1 = cor_sup[, 1], PC2 = cor_sup[, 2], #tableau variables supp
+             type = "Illustrative (FWI)")
+)
+theta <- seq(0, 2 * pi, length.out = 200)
+
+ggplot() +
+  geom_path(data = data.frame(x = cos(theta), y = sin(theta)), aes(x, y), colour = "grey60") +
+  geom_hline(yintercept = 0, colour = "grey85") +
+  geom_vline(xintercept = 0, colour = "grey85") +
+  geom_segment(data = cercle, aes(x = 0, y = 0, xend = PC1, yend = PC2, colour = type),
+               arrow = arrow(length = unit(0.2, "cm"))) +
+  geom_text(data = cercle, aes(PC1 * 1.13, PC2 * 1.13, label = var, colour = type), size = 3.5) +
+  coord_fixed() +
+  labs(title = "Cercle des corrélations (axes 1 et 2)",
+       x = "Axe 1 : PC1 (40,1 %)", y = "Axe 2 : PC2 (25,8 %)", colour = "Type de variable")
+```
+
+## 3.5 Types de situations météorologiques
+
+### Cellule 3.5.1 — Classification hiérarchique de Ward et choix du nombre de classes (silhouette)
+
+Ici on regroupe les feux par ressemblance météo et on teste plusieurs nbr de classes grâce à l'indice de silhouette.
+
+```{r}
+#| label: cellule-B-6-choix-k
+d  <- dist(acp$x) #matrice des distances euclidiennes entre tous les feux, calculées sur leurs coordonnées d'ACP
+hc <- hclust(d, method = "ward.D2") #Classification ascendante hiérarchique avec la méthode de Ward: à chaque étape, on fusionne les deux groupes dont l'union augmente le moins la variance intra-classe
+
+ks  <- 2:6 #nbr de classes à tester de 2 à 6
+sil <- sapply(ks, function(k) mean(silhouette(cutree(hc, k), d)[, "sil_width"])) #Pour chaque k : cutree(hc, k) coupe l'arbre en k classes ; silhouette(…, d) donne pour chaque feu un score entre −1
+#et 1 (proche de 1 = bien classé) ; [, "sil_width"] extrait ces scores ; mean en fait la moyenne. sapply répète pour chaque k et rassemble les résultats.
+data.frame(nb_classes = ks, silhouette = round(sil, 3)) #affiche le tableau "nombre de classes-silhouette moyenne"; plus la silhouette est haute, plus la classification est nette.
+```
+
+
+### Cellule 3.5.2 — Représentation des 4 classes météo sur le plan de l'ACP
+
+Ici on colore les feux selon leur classe.
+```{r}
+
+df_cl <- data.frame(acp$x, classe = factor(cutree(hc, k_choisi)))
+
+ggplot(df_cl, aes(PC1, PC2, colour = classe)) +
+  geom_point(alpha = 0.6, size = 1.8) +
+  coord_cartesian(ylim = c(-2, 3)) +
+  scale_colour_brewer(palette = "Set1") +
+  labs(title = paste("Classification de Ward en", k_choisi, "types de situations météorologiques"),
+       x = "Axe 1 : PC1 (40,1 %)", y = "Axe 2 : PC2 (25,8 %)", colour = "Classe météo")
+
+
+```
+
+```{r}
+ggplot(df_cl, aes(PC1, PC2)) +
+  geom_point(data = select(df_cl, -classe), colour = "grey80", size = 1) +
+  geom_point(aes(colour = classe), size = 1.8, show.legend = FALSE) +
+  facet_wrap(~ classe, labeller = label_both) +
+  coord_cartesian(ylim = c(-2, 3)) +
+  scale_colour_brewer(palette = "Set1") +
+  labs(x = "Axe 1 : PC1 (40,1 %)", y = "Axe 2 : PC2 (25,8 %)")
+
+```
+
+
+### Cellule 3.5.3 — Profils moyens et répartition mensuelle des 4 classes météo
+
+Ici on décrit chaque classe par ses moyennes et par les mois où elle apparait
+
+```{r}
+feux$classe_meteo <- factor(cutree(hc, k = 4))
+```
+
+```{r}
+#| label: cellule-B-8-profils-classes
+# area (part_grands_feux) n'intervient qu'a posteriori pour décrire les classes; area n'a servi ni à l'ACP ni à la classification
+feux %>%
+  group_by(classe_meteo) %>% #regroupe les feux par classe
+  summarise( #calcule une ligne de résultats par classe
+    effectif         = n(), #nbr de feu par classe
+    temp_moy         = round(mean(temp), 1),
+    RH_moy           = round(mean(RH), 1),
+    vent_moy         = round(mean(wind), 1),
+    pluie_moy        = round(mean(rain), 2),
+    DC_moy           = round(mean(DC), 1),
+    part_grands_feux = round(mean(grand_feu), 2), 
+    .groups          = "drop"
+  )
+
+table(classe = feux$classe_meteo, mois = feux$month) #tableau croisé, cmb de feux de chaque classe par mois. 
+```
+
+## 3.6 Situations atypiques
+
+### Cellule 3.6.1 — Détection des situations atypiques par la distance de Mahalanobis
+
+Ici on repère les feux dont la combinaison météo est inhabituelle, avec la distance de Mahalanobis. Elle prend en compte les corrélations entre variables. Distance de Mahalanobis sur les 4 variables météo. Cette distance permet de détecter des valeurs aberrantes multivariées. Elle permet aussi de classifier et de regrouper les données.
+
+```{r}
+#| label: cellule-B-9-tableau-atypiques
+md <- mahalanobis(feux[, vars_meteo], #la fonction mahalanobis renvoie pour chaque feu le carré de sa distance au centre du nuage en pondérant par la matrice de covariance
+                  colMeans(feux[, vars_meteo]),
+                  cov(feux[, vars_meteo]))
+seuil_md <- qchisq(0.99, df = length(vars_meteo)) #Si les données étaient gaussiennes, cette distance au carré suivrait une loi du χ² à 4 degrés de liberté (4 variables). qchisq(0.99, …) donne la #valeur dépassée par seulement 1% des cas : c'est le seuil d'atypicité.
+
+atypiques <- feux %>%
+  mutate(distance_maha = round(md, 1)) %>% #nouvelle colonne=distance arrondie
+  filter(md > seuil_md) %>% #on garde seulement les feux au dessus du seuil
+  arrange(desc(distance_maha)) %>% #on trie du plus atypique au moins atypique
+  select(month, day, X, Y, all_of(vars_meteo), area, distance_maha)
+
+cat("Seuil (quantile 99 % du khi-deux) :", round(seuil_md, 2), #on affiche le seuil et le nbr de feux atypiques trouvés
+    "| Nombre de feux atypiques :", nrow(atypiques), "\n")
+atypiques
+```
+
+### Cellule 3.6.2 — Graphique des distances de Mahalanobis par incendie
+
+On visualise les distances de B.9 avec la ligne de seuil
+
+```{r}
+df_md <- data.frame(i = seq_along(md), md = md, atypique = md > seuil_md)
+
+ggplot(df_md, aes(i, md, colour = atypique)) +
+  geom_point(alpha = 0.6, size = 1.6) +
+  geom_hline(yintercept = seuil_md, colour = "firebrick", linetype = "dashed") +
+  annotate("text", x = nrow(df_md), y = seuil_md,
+           label = paste0("Seuil = ", round(seuil_md, 2)),
+           hjust = 1, vjust = -0.6, colour = "firebrick", size = 3.5) +
+  scale_colour_manual(values = c("FALSE" = "grey50", "TRUE" = "firebrick"),
+                      labels = c("Habituel", "Atypique"), name = NULL) +
+  scale_y_log10() +
+  labs(title = "Distance de Mahalanobis de chaque incendie",
+       x = "Numéro de ligne", y = "Distance² de Mahalanobis (échelle log)")
+```
+
+
+## 3.7 Asymétrie de la surface brûlée
+
+### Cellule 3.7.1 — Indicateurs chiffrés d'asymétrie de la surface brûlée
+
+Ici on montre que la moyenne est tirée par de rares grands feux
+
+### Cellule 3.7.2 — Histogrammes de `area` et `log(area)` et QQ-plot normal (feux $> 0$)
+
+Ici on examine la forme de la distribution des surfaces strictement positives, avant et après logarithme.
+
+```{r}
+#| label: cellule-B-12-hist-qqplot
+ind_pos <- feux$area > 0 #vecteur vrai/faux: le feu a-t-il une surface non nulle
+par(mfrow = c(1, 2)) #2 graphiques côte à côte
+hist(feux$area[ind_pos], breaks = 50, col = "grey75", border = "white",
+     main = "Surface brute (270 feux > 0)", xlab = "Surface brûlée (ha)", ylab = "Nombre de feux") #histogramme des surfaces positives 
+hist(log(feux$area[ind_pos]), breaks = 40, col = "steelblue", border = "white",
+     main = "Logarithme log(area) (270 feux > 0)", xlab = "log(area)", ylab = "Nombre de feux") #histogramme du logarithme des mêmes surfaces.on utilise log(area) et non log(area + 1), car les surfaces nulles sont écartées
+par(mfrow = c(1, 1))
+
+ggplot(filter(feux, area > 0), aes(sample = log(area))) + #graphique construit sur les seuls feux de surface positive ; aes(sample = …) indique la variable dont on compare la distribution à une loi.
+  stat_qq() + stat_qq_line(colour = "firebrick") + #stat_qq trace les quantiles observés contre ceux d'une loi normale ; stat_qq_line ajoute la droite de référence. Des points proches de la droite #suggèrent que log(area) est à peu près gaussien.
+  labs(title = "QQ-plot de log(area) sur les 270 feux de surface positive",
+       x = "Quantiles théoriques d'une loi normale", y = "Quantiles observés de log(area)")
+```
+
+# 4 — Les conditions diffèrent-elles entre les feux de plus de 1 ha et les autres ?
+
+## 4.1 Effectifs, au total et par mois
+
+### Cellule 4.1.1 — Effectifs par catégorie, tableau mensuel et test du $\chi^2$ simulé
+
+```{r}
+#| label: cellule-C-1-tableau-chi2
+
+# --- Effectifs globaux ---
+table(feux$grand_feu)                        #petits feux (0), grands feux (1)
+round(prop.table(table(feux$grand_feu)), 3)  #proportion de petits ou grands feux
+
+# --- Effectifs par mois et par taille ---
+tab_mois <- table(feux$month, feux$grand_feu)
+tab_mois
+round(prop.table(tab_mois, margin = 1), 2)   # part de petits/grands feux DANS chaque mois (ligne = 100 %)
+
+# --- Test du χ² d'indépendance ---
+set.seed(123)  # fixe le tirage de la simulation : la p-valeur ne bouge plus si on modifie les cellules précédentes
+print("Résumé du test : ")
+res_mois <- chisq.test(tab_mois, simulate.p.value = TRUE, B = 10000)
+res_mois
+
+# Effectifs attendus sous l'hypothèse d'indépendance :
+print("Effectifs attendus sous l'hypothèse d'indépendance : ")
+round(res_mois$expected, 1)  
+
+# --- Contribution de chaque mois pour le χ² ? ---
+# Contribution de chaque case = (observé - attendu)² / attendu ; leur somme donne le χ²
+print("Contribution de chaque mois :")
+contrib <- round(res_mois$residuals^2, 2)
+contrib
+round(rowSums(res_mois$residuals^2), 2)   # contribution de chaque mois 
+
+# --- Test de sensibilité : le même test sans décembre ---
+set.seed(123)
+chisq.test(tab_mois[rownames(tab_mois) != "dec", ], simulate.p.value = TRUE, B = 10000) 
+
+```
+
+### Cellule 4.1.2 — Proportion de petits et grands feux selon le mois
+
+```{r}
+#| label: cellule-C-2-proportions-mois
+ggplot(feux, aes(month, fill = factor(grand_feu))) +
+  geom_bar(position = "fill") +
+  scale_x_discrete(drop = FALSE) +
+  scale_fill_manual(values = couleurs_feux, labels = labels_feux) +
+  labs(title = "Proportion de petits et grands feux selon le mois",
+       x = "Mois", y = "Proportion", fill = "Catégorie")
+```
+
+## 4.2 Écarts de niveau et 4.3 Écarts de dispersion
+
+### Cellule 4.2.1 — Médianes, écarts interquartiles (IQR) et tests de Wilcoxon corrigés par Holm
+
+Ici pour chaque variable météo on calcule la médiane et la dispersion dans chaque catégorie, et on fait le test de Wilcoxon
+
+```{r}
+#| label: cellule-C-4-wilcoxon-holm
+
+# --- Médianes et IQR par variable et par catégorie ---
+stats_cat <- feux %>%
+  pivot_longer(all_of(vars_meteo), names_to = "variable", values_to = "valeur") %>%
+  group_by(variable, grand_feu) %>%
+  summarise(med = median(valeur), iqr = IQR(valeur), .groups = "drop") %>%
+  pivot_wider(names_from = grand_feu, values_from = c(med, iqr))
+stats_cat <- stats_cat[match(vars_meteo, stats_cat$variable), ]   # remet les lignes dans l'ordre temp, RH, wind, rain
+
+# --- Tests de Wilcoxon ---
+p_wil <- sapply(vars_meteo, function(v) {
+  wilcox.test(feux[[v]] ~ feux$grand_feu, exact = FALSE)$p.value
+})
+
+# --- Correction de Holm et tableau final ---
+tests_wil <- data.frame(
+  variable  = vars_meteo,
+  p_brute   = signif(p_wil, 3),
+  p_holm    = signif(p.adjust(p_wil, "holm"), 3),
+  row.names = NULL
+)
+cbind(tests_wil, stats_cat[, -1])
+```
+
+### Cellule 4.3.1 — Boxplots comparatifs des quatre variables météo selon la taille du feu
+
+Ici on compare la distribution de chaque variable météo entre petits et grands feux
+
+```{r}
+#| label: cellule-C-3-boxplots-categories
+feux %>%
+  pivot_longer(all_of(vars_meteo), names_to = "variable", values_to = "valeur") %>%
+  ggplot(aes(factor(grand_feu), valeur, fill = factor(grand_feu))) +
+  geom_boxplot(show.legend = FALSE) +
+  scale_fill_manual(values = couleurs_feux) +
+  scale_x_discrete(labels = labels_feux) +
+  facet_wrap(~ variable, scales = "free_y", nrow = 1) +
+  labs(title = "Conditions météorologiques des petits (<= 1 ha) et grands (> 1 ha) feux",
+       x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+# 5 — La météo permet-elle de prévoir le dépassement de 1 ha ?
+
+## 5.1 Comment juger un modèle : courbe ROC, AUC et RMSE
+
+### Cellule 5.1.1 — Fonctions de notation de la classification (score AUC et courbe ROC)
+
+Définit 2 fonctions: une pour l'AUC (qualité d'un classement de probabilité) et une pour tracer la courbe ROC.
+
+```{r}
+#| label: cellule-0-4-fonctions-roc-auc
+# AUC par la statistique des rangs de Mann-Whitney
+auc <- function(score, y) { #la fonction "auc" est la probabilité prédite pour chaque feu (=score), "y" est la vraie classe (0 ou 1)
+  r  <- rank(score) #remplace chaque score par son rang (1 pour le plus petit)
+  n1 <- sum(y == 1) #nombre de grands feux
+  n0 <- sum(y == 0) #nombre de petits feux
+  (sum(r[y == 1]) - n1 * (n1 + 1) / 2) / (n1 * n0) #Statistique de Mann-Whitney
+}  #Le résultat est la proportion de couple où le grandd feu a un score supérieur au petit, c'est l'AUC. 0,5 correspond au hasard, 1 à un classement parfait. 
+
+# Coordonnées (faux positifs, vrais positifs) de la courbe ROC
+roc_df <- function(score, y) {
+  ordre <- order(score, decreasing = TRUE) #donne l'ordre qui range les scores du plus grand au plus petit, on abaisse le seuil de décision peu à peu
+  y <- y[ordre] #réordonne les vraies classes dans cet ordre de scores décroissants 
+  data.frame(
+    taux_faux_positifs = c(0, cumsum(y == 0) / sum(y == 0)),
+    taux_vrais_positifs = c(0, cumsum(y == 1) / sum(y == 1))
+  ) #Les 2 colonnes forment un tableau de points: abscisse=fausses alertes, ordonnées=détection
+}
+```
+
+### Cellule 5.1.2 — Fonction de notation de la régression (erreur quadratique moyenne RMSE)
+
+Fonction qui mesure l'écart moyen entre valeurs observées et prédites
+
+```{r}
+#| label: cellule-0-5-fonction-rmse
+rmse <- function(obs, pred) {
+  sqrt(mean((obs - pred)^2))
+}
+```
+
+## 5.2 et 5.3 Démarche et régression logistique
+
+### Cellule 5.3.1 — Découpage apprentissage/test et régression logistique (complète et BIC)
+
+Ici on sépare les données en un échantillon d'apprentissage et un échantillon de test, puis on auste 2 modèles de probabilité de grand feu.
+
+```{r}
+#| label: cellule-D-1-logistique
+n <- nrow(feux) #nbr total de feux = 517
+i_app <- sample(n, round(2 * n / 3)) #on tire au hasard, sans remise, les deux tiers des numéros de lignes : ce sont les feux d'apprentissage
+app   <- feux[i_app, ] #tableau d'apprentissage
+test  <- feux[-i_app, ] #tableau de test
+
+#Regression logistique: modélise la probabilité qu'un feu soit grand en fonction des 4 variables météo. 
+m_complet <- glm(grand_feu ~ temp + RH + wind + rain, data = app, family = binomial)
+summary(m_complet) #affiche les coefficients, leurs écarts-types, les p-valeurs et l'indicateur d'ajustement (déviance, AIC).
+
+#Sélection pas à pas: step retire des variables tant que le critère s'améliore. k = log(nrow(app)) fixe la pénalité à ln(n) par paramètre : c'est le critère BIC (plus sévère que l'AIC, qui prend k = #2). trace = 0 n'affiche pas les étapes. Le modèle « parcimonieux » obtenu peut même ne garder que la constante.
+m_pars <- step(m_complet, k = log(nrow(app)), trace = 0)
+summary(m_pars)
+```
+
+### Cellule 5.3.2 — Matrices de confusion, score AUC et exactitude sur l'échantillon test
+
+Ici on évalue les 2 modèles sur des données qu'ils n'ont jamais vues
+
+```{r}
+#| label: cellule-D-2-evaluation-test
+p_pars <- predict(m_pars, newdata = test, type = "response") #Probabilités prédites de grand feu pour chaque feu du test, avec le modèle parcimonieux puis le modèle complet. 
+p_comp <- predict(m_complet, newdata = test, type = "response")
+
+seuil <- mean(app$grand_feu) #seuil de décision: la proportion de gd feux dans l'apprentissage (plutôt que 0,5)
+pred_pars <- if (length(coef(m_pars)) == 1) rep(as.integer(seuil >= 0.5), nrow(test)) else as.integer(p_pars > seuil) #classe prédite par le modèle parcimonieux; Si le modèle ne contient que la #constante (1 coefficient), tous les feux reçoivent la même probabilité, on prédit alors toujours la même classe (1 si la proportion de grands feux dépasse 0,5, sinon 0). Sinon, on prédit « grand » #quand la probabilité dépasse le seuil.
+pred_comp <- as.integer(p_comp > seuil) #Classe prédite par le modèle complet : 1 si probabilité > seuil.
+
+cat("Matrice de confusion — Modèle parcimonieux BIC (identique à la référence) :\n")
+table(Observé = factor(test$grand_feu, levels = 0:1, labels = c("<= 1 ha", "> 1 ha")), #matrice de confusion lignes=réalité, colonnes=prédiction
+      Prédit  = factor(pred_pars, levels = 0:1, labels = c("<= 1 ha", "> 1 ha")))
+
+cat("Matrice de confusion — Modèle complet 4 variables météo (seuil =", round(seuil, 3), ") :\n")
+table(Observé = factor(test$grand_feu, levels = 0:1, labels = c("<= 1 ha", "> 1 ha")), #même construction pour le modèle complet
+      Prédit  = factor(pred_comp, levels = 0:1, labels = c("<= 1 ha", "> 1 ha")))
+
+data.frame( 
+  Modele     = c("Référence (constante)", "Parcimonieux (BIC)", "Complet (4 var. météo)"),#noms des 3 modèles comparés
+  AUC        = c(0.500, round(auc(p_pars, test$grand_feu), 3), round(auc(p_comp, test$grand_feu), 3)), #AUC de chaque modèle,  La référence vaut 0,5 par définition (aucun pouvoir de classement) ; les                                                                                                         #deux autres utilisent la fonction auc de 0.4.
+  Exactitude = c(round(mean(pred_pars == test$grand_feu), 3),
+                 round(mean(pred_pars == test$grand_feu), 3),
+                 round(mean(pred_comp == test$grand_feu), 3))
+) #Exactitude = part de prédictions correctes (mean d'un test vrai/faux). La ligne « référence » reprend le calcul du modèle parcimonieux, c'est exact que si celui-ci est la constante.
+```
+
+### Cellule 5.3.3 — Courbe ROC sur l'échantillon test
+
+Ici on trace pour chaque modèle la courbe (fausses alertes, détections) quand on fait varier le seuil
+
+```{r}
+#| label: cellule-D-3-courbe-roc 
+roc_df_all <- rbind( 
+  transform(roc_df(p_comp, test$grand_feu), modele = "Complet (4 var. météo)"), #calcul points ROC du modèle complet
+  transform(roc_df(p_pars, test$grand_feu), modele = "Parcimonieux BIC (constante)") #même chose pour le modèle BIC, rbind=empile les 2 tableaux; si ce modèle est la constante, tous ces scores sont #égaux et sa courbe se confond avec la diagonale
+)
+
+ggplot(roc_df_all, aes(taux_faux_positifs, taux_vrais_positifs, colour = modele, linetype = modele)) + #abscisse=fausses alertes, ordonnée=détections
+  geom_line(linewidth = 1) +
+  geom_abline(linetype = "dashed", colour = "grey50") + #diagonale en pointillés
+  coord_equal() +
+  labs(title = "Courbe ROC sur l'échantillon test (1/3 des données)",
+       x = "Taux de faux positifs (fausses alertes)",
+       y = "Taux de vrais positifs (grands feux détectés)",
+       colour = "Modèle", linetype = "Modèle")
+```
+
+## 5.4 Examen des erreurs
+
+### Cellule 5.4.1 — Examen des erreurs de prévision (grands feux manqués et fausses alertes)
+
+Liste des erreurs du modèle complet
+
+```{r}
+#| label: cellule-D-4-erreurs
+err <- cbind(test[, c("month", "day", "X", "Y", vars_meteo, "area")], proba = round(p_comp, 3))
+cat("Grands feux manqués (probabilité prédite la plus faible) :\n")
+err %>% filter(area > 1) %>% arrange(proba) %>% head(6) #parmi les vrais grands feux, on trie par probabilité croissante et garde les 6 premiers-> ce sont ceux que le modèle jugeait le moins probables, #donc les plus manqués.
+
+cat("Petits feux annoncés grands (probabilité prédite la plus forte) :\n")
+err %>% filter(area <= 1) %>% arrange(desc(proba)) %>% head(6) #Parmi les petits feux, trie par probabilité décroissante et garde les 6 premiers : les pires fausses alertes
+```
+
+## 5.5 Incertitude sur 200 découpages
+
+### Cellule 5.5.1 — Marge d'erreur de l'AUC sur 200 découpages aléatoires
+
+Un seul découpage est fragile (dépend de la chance du tirage), on répète l'exercice 200 fois pour voir la variabilité de l'AUC.
+
+```{r}
+#| label: cellule-D-5-200-splits-auc
+B <- 200
+splits_log <- replicate(B, sample(n, round(2 * n / 3)), simplify = FALSE) #tire 200 fois un ensemble d'indices d'apprentissage. simplify = FALSE renvoie une liste de 200 vecteurs au lieu d'une matrice. #Les mêmes découpages sont réutilisés pour comparer des modèles de façon appariée.
+
+auc_splits <- function(formule) { #fonction qui pour une formule de modèle donnée, renvoie les 200 AUC de test
+  sapply(splits_log, function(i) {
+    a <- feux[i, ]; t <- feux[-i, ] #pour chaque découpage i, on crée le jeu d'apprentissage a et le jeu de test t
+    m <- step(glm(formule, data = a, family = binomial), k = log(nrow(a)), trace = 0) #ajuste le modèle logistique puis applique la sélection BIC, sur l'apprentissage seulement.
+    auc(predict(m, newdata = t, type = "response"), t$grand_feu) # prédit sur le test et calcule l'AUC.
+  }) 
+}
+
+formules_bic <- sapply(splits_log, function(i) {
+  a <- feux[i, ] #pour chaque découpage, on recrée l'échantillon d'apprentissage.
+  m <- step(glm(grand_feu ~ temp + RH + wind + rain, data = a, family = binomial),
+            k = log(nrow(a)), trace = 0) #on ajuste le modèle complet puis le simplifie par BIC.
+  paste(names(coef(m)), collapse = " + ") #écrit les termes conservés
+})
+table(formules_bic) #compte combien de fois chaque combinaison de variables a été retenue : on mesure la stabilité de la sélection.
+
+auc_meteo <- auc_splits(grand_feu ~ temp + RH + wind + rain) #Lance les 200 découpages pour la météo seule, avec sélection BIC. Résultat : 200 AUC.
+cat("AUC test avec sélection BIC (quantiles 2,5 % / 50 % / 97,5 %) :\n") 
+round(quantile(auc_meteo, c(0.025, 0.5, 0.975)), 3) #Résume les 200 AUC : valeur médiane et intervalle contenant 95 % d'entre elles (quantiles 2,5 % et 97,5 %).
+
+auc_meteo_complet <- sapply(splits_log, function(i) {
+  a <- feux[i, ]; t <- feux[-i, ]
+  m <- glm(grand_feu ~ temp + RH + wind + rain, data = a, family = binomial)
+  auc(predict(m, newdata = t, type = "response"), t$grand_feu)
+}) #boucle modèle complet
+cat("AUC test avec modèle complet sans sélection BIC :\n")
+round(quantile(auc_meteo_complet, c(0.025, 0.5, 0.975)), 3)
+
+ggplot(data.frame(auc = auc_meteo), aes(auc)) +
+  geom_histogram(bins = 25, fill = "steelblue", colour = "white") +
+  geom_vline(xintercept = 0.5, colour = "firebrick", linetype = "dashed") +
+  labs(title = "Distribution de l'AUC test sur 200 découpages (météo seule, BIC)",
+       x = "Score AUC sur le test (0,5 = hasard)", y = "Nombre de découpages")
+```
+
+## 5.6 Calibration
+
+### Cellule 5.6.1 — Courbe de calibration et score de Brier sur l'échantillon test
+
+On. vérifie que les probabilités annoncées par le modèle logistique correspondent aux fréquences réellement observées.
+
+```{r}
+#| label: cellule-D-11-calibration
+cat("Score de Brier sur le test — BIC :", round(mean((test$grand_feu - p_pars)^2), 4),
+    "| Complet météo :", round(mean((test$grand_feu - p_comp)^2), 4), "\n")
+#Le score de Brier est la moyenne des carrés des écarts entre la probabilité prédite et le résultat réel (0 ou 1). Plus il est bas, mieux c'est. Il est calculé pour les deux modèles de D.1 sur le jeu #de test.
+
+cal_df <- data.frame(obs = test$grand_feu, pred = p_comp) %>% #Tableau (résultat réel, probabilité prédite) pour le modèle complet.
+  mutate(groupe = cut(pred, breaks = quantile(pred, probs = seq(0, 1, 0.2)), include.lowest = TRUE)) %>% #Crée 5 groupes de probabilités (quintiles) : quantile(pred, probs = seq(0, 1, 0.2)) donne les bornes à 0 %, 20 %, …, 100 % ; cut range chaque prédiction dans son intervalle ; include.lowest = TRUE inclut la plus petite valeur dans le premier groupe.
+  group_by(groupe) %>% #Regroupe par quintile.
+  summarise(n = n(), pred_moy = mean(pred), obs_prop = mean(obs), #Pour chaque groupe : effectif, probabilité prédite moyenne, proportion réellement observée de grands feux.
+            se = sqrt(obs_prop * (1 - obs_prop) / n), .groups = "drop") #erreur-type d'une proportion
+
+ggplot(cal_df, aes(pred_moy, obs_prop)) + #prédit en abscisse, observé en ordonnée
+  geom_abline(linetype = "dashed", colour = "grey50") +
+  geom_errorbar(aes(ymin = pmax(0, obs_prop - 1.96 * se),
+                    ymax = pmin(1, obs_prop + 1.96 * se)), width = 0.008, colour = "steelblue") + #Barres d'erreur : intervalle à environ 95 % (±1,96 erreur-type). pmax(0, …) et pmin(1, …) empêchent de #sortir de [0 ; 1]. width règle la largeur des barres.
+  geom_point(size = 3, colour = "firebrick") + #1 point rouge par quintile
+  coord_cartesian(xlim = c(0.25, 0.70), ylim = c(0.20, 0.80)) +
+  labs(title = "Courbe de calibration (quintiles de probabilité sur le test)",
+       x = "Probabilité prédite moyenne", y = "Proportion observée de feux > 1 ha")
+```
+
+## 5.7 Régression linéaire de la surface brûlée
+
+### Cellule 5.7.1 — Filtrage `area > 0`, découpage et nuages exploratoires pour `log(area)`
+
+Ici on prépare la régression linéaire: on ne garde que les feux de surface positive, on les sépare en apprentissage et test, et on regarde les nuages de points.
+
+```{r}
+#| label: cellule-D-6-nuages-lineaire
+d_lin <- feux %>% filter(area > 0) %>% mutate(log_area = log(area)) #ici on garde les feux de surface strictement positives. Les feux de surface nulle sont exclus, le modèle ne prédit que la taille des #feux qui ont brûlé une surface mesurée.
+nl <- nrow(d_lin) #nbr de ces feux
+cat("Nombre de feux avec area > 0 :", nl, "\n") #affiche cet effectif
+
+i_l    <- sample(nl, round(2 * nl / 3)) #tire les 2/3 des lignes de d-lin pour l'apprentissage
+app_l  <- d_lin[i_l, ]
+test_l <- d_lin[-i_l, ] #échantillons d'apprentissage et de test de la régression linéaire
+
+par(mfrow = c(2, 2)) #grille de 2x2 graphiques
+plot(app_l$wind, app_l$log_area, pch = 20, xlab = "Vent (km/h)",        ylab = "log(area)", main = "Vent") #nuage de points: vent abscisse, log-surface ordonnée
+plot(app_l$temp, app_l$log_area, pch = 20, xlab = "Température (°C)",   ylab = "log(area)", main = "Température") # ""
+plot(app_l$RH,   app_l$log_area, pch = 20, xlab = "Humidité (%)",       ylab = "log(area)", main = "Humidité") # ""
+plot(app_l$rain, app_l$log_area, pch = 20, xlab = "Pluie (mm/m²)",      ylab = "log(area)", main = "Pluie") #""
+par(mfrow = c(1, 1))
+```
+
+### Cellule 5.7.2 — Régression linéaire de `log(area)` (complète et sélection BIC)
+
+Même démarche que D1, mais avec une régression linéaire pour prédire la log-surface.
+
+```{r}
+#| label: cellule-D-7-modele-lineaire
+l_complet <- lm(log_area ~ temp + RH + wind + rain, data = app_l) #ajuste la régression linéaire multiple de log_area sur les 4 variables météo
+summary(l_complet) #coeffictients, p-valeurs, R^2 et test global 
+
+l_pars <- step(l_complet, k = log(nrow(app_l)), trace = 0) #Sélection pas à pas par BIC (pénalité k = ln(n)), sans afficher les étapes.
+summary(l_pars)
+```
+
+### Cellule 5.7.3 — Évaluation sur le test (RMSE, MAE, $R^2$ test et intervalle de prédiction à 95 %)
+
+Ici on compare la moyenne seule(réf), le modèle BIC et le modèle complet sur des données de test.
+
+```{r}
+#| label: cellule-D-8-eval-lineaire
+pred_l     <- predict(l_pars, newdata = test_l)
+pred_lcomp <- predict(l_complet, newdata = test_l) #prédictions de log_area sur le test, avec le modèle BIC puis le modèl complet
+ref_l      <- mean(app_l$log_area) #prédiction de réf = la moyenne de l'apprentissage, un modèle utile doit faire mieux
+
+data.frame(
+  Modele  = c("Référence (moyenne app.)", "Parcimonieux (BIC)", "Complet (4 var. météo)"),
+  RMSE    = round(c(rmse(test_l$log_area, ref_l),
+                    rmse(test_l$log_area, pred_l),
+                    rmse(test_l$log_area, pred_lcomp)), 3), #erreur quadratique moyenne pour chaque modèle sur le test, + elle est basse mieux c'est
+  MAE     = round(c(mean(abs(test_l$log_area - ref_l)),
+                    mean(abs(test_l$log_area - pred_l)),
+                    mean(abs(test_l$log_area - pred_lcomp))), 3), #erreur absolue moyenne (moyenne des valeurs absolues des écarts)
+  R2_test = round(c(0,
+                    1 - sum((test_l$log_area - pred_l)^2) / sum((test_l$log_area - ref_l)^2),
+                    1 - sum((test_l$log_area - pred_lcomp)^2) / sum((test_l$log_area - ref_l)^2)), 3)
+  #R² calculé sur le test : 1 moins le rapport entre l'erreur du modèle et l'erreur de la référence. 0 pour la référence elle-même ; positif si le modèle bat la moyenne ; négatif s'il fait pire.
+)
+
+int_pred <- predict(l_pars, newdata = test_l, interval = "prediction", level = 0.95)
+#Avec interval = "prediction", predict renvoie une matrice à trois colonnes : fit (prédiction), lwr et upr (bornes de l'intervalle de prédiction à 95 % pour une nouvelle observation).
+cat("Couverture de l'intervalle de prédiction à 95 % :",
+    round(mean(test_l$log_area >= int_pred[, "lwr"] & test_l$log_area <= int_pred[, "upr"]), 3), "\n") #Part des feux du test dont la vraie valeur tombe dans l'intervalle. Si le modèle est bien #calibré, elle doit être proche de 0,95
+```
+
+### Cellule 5.7.4 — Graphique observé vs prédit et diagnostics des résidus
+
+Ici on contrôle avec un graphique la qualité du modèle linéaire complet
+
+```{r}
+#| label: cellule-D-9-diagnostics-residus
+ggplot(data.frame(obs = test_l$log_area, pred = pred_lcomp), aes(pred, obs)) + #tableau abscisse=prédiction, ordonnée=valeur observée
+  geom_point(alpha = 0.6) + #un point par feu du test
+  geom_abline(colour = "firebrick") + #Droite y = x (pente 1, ordonnée 0 par défaut) : si les prédictions étaient parfaites, tous les points seraient dessus.
+  labs(title = "log(area) observé contre prédit sur le test (modèle météo complet)",
+       x = "log(area) prédit", y = "log(area) observé")
+
+par(mfrow = c(2, 2))
+plot(l_complet)
+#Appliquée à un modèle lm, plot produit 4 graphiques de diagnostic : résidus contre valeurs ajustées, QQ-plot des résidus, échelle-position (homogénéité de la variance) et résidus contre effet de #levier (points influents).
+par(mfrow = c(1, 1)) #retour à un seul graphique 
+```
+
+### Cellule 5.7.5 — Marge d'erreur du $R^2$ test sur 200 découpages aléatoires
+
+Ici on répète l'évaluation de la régression linéaire sur 200 découpages pour obtenir un intervalle sur le R\^2 de test.
+
+```{r}
+#| label: cellule-D-10-200-splits-r2
+splits_lin <- replicate(B, sample(nl, round(2 * nl / 3)), simplify = FALSE) #200 tirages d'indices d'apprentissage sur les feux de surface positive 
+
+r2_splits <- function(formule) { #Fonction qui renvoie les 200 R² de test pour une formule donnée.
+  sapply(splits_lin, function(i) { #Pour chaque découpage i…
+    a <- d_lin[i, ]; t <- d_lin[-i, ] #…apprentissage a et test t.
+    m <- step(lm(formule, data = a), k = log(nrow(a)), trace = 0) #Ajuste la régression linéaire puis la simplifie par BIC.
+    1 - sum((t$log_area - predict(m, t))^2) / sum((t$log_area - mean(a$log_area))^2) #R² de test : l'erreur du modèle comparée à celle de la moyenne de l'apprentissage.
+  })
+}
+
+r2_meteo <- r2_splits(log_area ~ temp + RH + wind + rain) #Lance les 200 découpages pour la météo seule.
+cat("R² test sur 200 découpages (quantiles 2,5 % / 50 % / 97,5 %) :\n")
+round(quantile(r2_meteo, c(0.025, 0.5, 0.975)), 3) #Affiche la médiane et l'intervalle à 95 % des 200 R². Un R² négatif signifie que le modèle prédit moins bien que la simple moyenne.
+```
+
+## 5.8 Proximité spatiale
+
+### Cellule 5.8.1 — Validation spatiale sur 200 découpages par cellules $(X, Y)$
+
+On teste si le modèle généralise à des zones du parc jamais vues. On sépare apprentissage et test par cases de la grille, et non feu par feu.
+
+```{r}
+#| label: cellule-D-12-validation-spatiale
+feux$cellule <- paste(feux$X, feux$Y, sep = "_")
+cellules_actives <- unique(feux$cellule) #Liste des cases distinctes qui contiennent au moins un feu.
+cat("Nombre de cellules spatiales contenant au moins un feu :", length(cellules_actives), "\n")
+
+splits_spatiaux <- replicate(B, sample(cellules_actives, round(2 * length(cellules_actives) / 3)),
+                             simplify = FALSE) #200 tirages de deux tiers des cases (et non des feux). Les feux d'une même case vont donc tous dans l'apprentissage ou tous dans le test.
+
+auc_spatial_bic <- sapply(splits_spatiaux, function(c_app) { #Pour chaque tirage, c_app est la liste des cases d'apprentissage
+  a <- feux[feux$cellule %in% c_app, ] #Apprentissage : feux dont la case est dans c_app (%in% teste l'appartenance).
+  t <- feux[!(feux$cellule %in% c_app), ] #Test : feux des autres cases (! inverse la condition).
+  m <- step(glm(grand_feu ~ temp + RH + wind + rain, data = a, family = binomial),
+            k = log(nrow(a)), trace = 0) #Modèle logistique avec sélection BIC sur l'apprentissage.
+  auc(predict(m, newdata = t, type = "response"), t$grand_feu) #AUC sur le test spatial, répétée 200 fois.
+})
+
+auc_spatial_comp <- sapply(splits_spatiaux, function(c_app) { #Même boucle avec le modèle complet, sans sélection BIC.
+  a <- feux[feux$cellule %in% c_app, ]
+  t <- feux[!(feux$cellule %in% c_app), ]
+  m <- glm(grand_feu ~ temp + RH + wind + rain, data = a, family = binomial)
+  auc(predict(m, newdata = t, type = "response"), t$grand_feu)
+})
+
+cat("AUC test (découpage spatial, BIC) :",
+    paste(round(quantile(auc_spatial_bic, c(0.025, 0.5, 0.975)), 3), collapse = " / "), "\n") #Affiche les quantiles 2,5 %, 50 %, 97,5 % de l'AUC. paste(…, collapse = " / ") les rassemble en une seule #chaîne séparée par des barres obliques.
+cat("AUC test (découpage spatial, complet) :",
+    paste(round(quantile(auc_spatial_comp, c(0.025, 0.5, 0.975)), 3), collapse = " / "), "\n") #même résumé pour le modèle complet
+
+rbind(
+  data.frame(methode = "Aléatoire (BIC)",       auc = auc_meteo),
+  data.frame(methode = "Aléatoire (complet)",   auc = auc_meteo_complet),
+  data.frame(methode = "Spatial X,Y (BIC)",     auc = auc_spatial_bic),
+  data.frame(methode = "Spatial X,Y (complet)", auc = auc_spatial_comp)
+) %>% #Empile les quatre séries de 200 AUC (deux découpages aléatoires de D.5, deux spatiaux) avec le nom de la méthode, puis envoie le tout au graphique.
+  ggplot(aes(methode, auc, fill = methode)) +
+  geom_boxplot(show.legend = FALSE) +
+  geom_hline(yintercept = 0.5, colour = "firebrick", linetype = "dashed") +
+  labs(title = "Comparaison de l'AUC test : découpage aléatoire vs par cellules (X, Y)",
+       x = NULL, y = "Score AUC") +
+  theme(axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+# 6 — (Facultatif) D'autres facteurs entrent-ils en jeu ?
+
+## 6.1 Le lieu
+
+### Cellule 6.1.1 — Carte de la proportion de grands feux par case (cases avec $n \ge 3$)
+
+```{r}
+#| label: cellule-E-1-carte-grands
+cellules <- feux %>%
+  group_by(X, Y) %>% #Regroupe par case de la grille.
+  summarise(n = n(), part_grands = mean(grand_feu), .groups = "drop") #Pour chaque case : nombre de feux et proportion de grands feux (moyenne d'une variable 0/1).
+
+ggplot(filter(cellules, n >= 3), aes(X, Y, fill = part_grands)) + #Ne trace que les cases où n >= 3. Position (X, Y), couleur selon la part de grands feux.
+  geom_tile(colour = "white") +
+  geom_text(aes(label = n), size = 3) +
+  scale_fill_gradient(low = "lightyellow", high = "red", limits = c(0, 1),
+                      name = "Part > 1 ha") +
+  scale_x_continuous(breaks = 1:9, limits = c(0.5, 9.5)) +
+  scale_y_reverse(breaks = 1:9) +
+  coord_fixed() +
+  labs(title = "Part de grands feux (> 1 ha) par case (cases avec n >= 3 ; chiffre = effectif)",
+       x = "Coordonnée X", y = "Coordonnée Y")
+```
+
+## 6.2 Le jour de la semaine
+
+### Cellule 6.2.1 — Nombre de feux par jour avec incertitude de Poisson et test d'uniformité
+
+Ici on regarde si certains jours de la semaine ont plus de feux que d'autres.
+
+```{r}
+#| label: cellule-E-2-jours-poisson
+comptage_j <- feux %>%
+  count(day) %>%
+  mutate(et = sqrt(n)) #Compte les feux par jour (colonne n), puis ajoute et = √n. Pour un comptage de loi de Poisson, l'écart-type vaut environ la racine de l'effectif : c'est l'amplitude naturelle
+#des fluctuations dues au hasard.
+
+ggplot(comptage_j, aes(x = day, y = n)) + #Jour en abscisse, effectif en ordonnée.
+  geom_col(fill = "darkorange") + #Barres de hauteur n.
+  geom_errorbar(aes(ymin = n - et, ymax = n + et), width = 0.25) + #Barres d'erreur de ±1 écart-type de Poisson autour de chaque effectif.
+  geom_hline(yintercept = mean(comptage_j$n), linetype = "dashed") + #Ligne pointillée à l'effectif moyen par jour : si les 7 jours étaient équivalents, toutes les barres tourneraient autour d'elle.
+  labs(title = "Nombre d'incendies par jour de la semaine (± 1 écart-type de Poisson)",
+       x = "Jour de la semaine", y = "Nombre de feux")
+
+#Test du χ² d'adéquation : par défaut, il compare les effectifs observés à une répartition uniforme (même probabilité pour chaque jour). Une petite p-valeur indiquerait que les jours ne sont pas #équivalents: 
+chisq.test(table(feux$day))
+```
+
+### Cellule 6.2.2 — Proportion de grands feux selon le jour de la semaine
+
+On regarde si il y a un lien entre le jour et la taille du feu
+
+```{r}
+#| label: cellule-E-3-jours-grands
+chisq.test(table(feux$day, feux$grand_feu), simulate.p.value = TRUE, B = 10000) #Test d'indépendance entre jour et taille (tableau 7 × 2), avec p-valeur simulée sur 10 000 tirages
+
+ggplot(feux, aes(day, fill = factor(grand_feu))) + #Barres empilées à 100 % : proportion de petits et grands feux pour chaque jour.
+  geom_bar(position = "fill") +
+  scale_fill_manual(values = couleurs_feux, labels = labels_feux) +
+  labs(title = "Part de petits et grands feux selon le jour de la semaine",
+       x = "Jour de la semaine", y = "Proportion", fill = "Catégorie")
+```
+
+## 6.3 Apport des indices FWI
+
+### Cellule 6.3.1 — Comparaison appariée météo seule contre météo + FWI sur 200 découpages
+
+Ici on veut savoir si les indices FWI apportent-ils quelque chose de plus que la météo seule ? On compare les deux modèles sur les mêmes 200 découpages.
+
+```{r}
+#| label: cellule-E-4-comparaison-fwi
+auc_fwi <- auc_splits(grand_feu ~ temp + RH + wind + rain + FFMC + DMC + DC + ISI) #Réutilise la fonction de D.5 avec une formule élargie aux 4 indices FWI : 200 AUC de test.
+r2_fwi  <- r2_splits(log_area   ~ temp + RH + wind + rain + FFMC + DMC + DC + ISI) #Réutilise la fonction de D.10 pour le R² de test de la régression linéaire élargie.
+
+data.frame( #Quatre lignes : deux modèles (logistique et linéaire), chacun avec et sans FWI.
+  Modele  = c("Logistique : météo seule", "Logistique : météo + FWI",
+              "Linéaire : météo seule",   "Linéaire : météo + FWI"),
+  Critere = c("AUC", "AUC", "R² test", "R² test"), #Critère de qualité de chaque ligne.
+  Mediane = round(c(median(auc_meteo), median(auc_fwi), median(r2_meteo), median(r2_fwi)), 3),
+  Q025    = round(c(quantile(auc_meteo, .025), quantile(auc_fwi, .025),
+                    quantile(r2_meteo, .025),  quantile(r2_fwi, .025)), 3), #Borne basse (quantile 2,5 %).
+  Q975    = round(c(quantile(auc_meteo, .975), quantile(auc_fwi, .975),
+                    quantile(r2_meteo, .975),  quantile(r2_fwi, .975)), 3) #Borne haute (quantile 97,5 %). Ensemble, Q025 et Q975 forment un intervalle contenant 95 % des découpages.
+)
+
+cat("Part des découpages où ajouter les FWI améliore l'AUC :", mean(auc_fwi > auc_meteo), "\n") #Comparaison appariée : pour chaque découpage, la AUC avec FWI dépasse-t-elle celle sans FWI ? mean de ce test vrai/faux donne la proportion de découpages où c'est le cas. La comparaison est valable parce que les deux séries utilisent les mêmes découpages.
+cat("Part des découpages où ajouter les FWI améliore le R² :", mean(r2_fwi > r2_meteo), "\n") #même comparaison pour le R² de test.
+```
+
+### Cellule 6.3.2 — Boxplot comparatif de l'AUC test (météo seule vs météo + FWI)
+
+```{r}
+#| label: cellule-E-5-boxplot-fwi
+rbind(data.frame(modele = "Météo seule", auc = auc_meteo),
+      data.frame(modele = "Météo + FWI", auc = auc_fwi)) %>% #Empile les deux séries d'AUC avec un nom de modèle, puis envoie le tableau au graphique.
+  ggplot(aes(modele, auc, fill = modele)) +
+  geom_boxplot(show.legend = FALSE) +
+  geom_hline(yintercept = 0.5, colour = "firebrick", linetype = "dashed") +
+  labs(title = "AUC test sur 200 découpages appariés : météo seule vs météo + FWI",
+       x = NULL, y = "Score AUC")
+```
+
+# Annexe — Cellules d'exploration non citées dans le rapport
+
+### Cellule Annexe 1 — Nuages de points de `log(area + 1)` selon chaque variable explicative
+
+Huit nuages de points avec une droite de régression simple, pour repérer un lien visible entre une variable et la surface brûlée.
+
+```{r}
+#| label: cellule-A-6-signal-logarea1
+#| fig-height: 7
+feux %>%
+  pivot_longer(all_of(c(vars_meteo, vars_fwi)), names_to = "variable", values_to = "valeur") %>% #met les 8 variables explicatives en format long
+  ggplot(aes(valeur, log_area1)) +
+  geom_point(alpha = 0.35) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, colour = "firebrick") + #ajoute la droite des moindres carrés. une droite presque plate indique un lien très faible
+  facet_wrap(~ variable, scales = "free_x") +
+  labs(title = "Relation entre chaque variable et la surface transformée log(area + 1)",
+       x = NULL, y = "log(area + 1)")
+```
+
+### Cellule Annexe 2 — Ordre des mois selon le numéro de ligne du fichier
+
+Ici on vérifie si le fichier est trié par date ou non, en traçant le mois de chaque ligne.
+
+```{r}
+#| label: cellule-A-10-ordre-lignes
+ggplot(feux, aes(seq_len(nrow(feux)), as.integer(month))) + #abscisse: numéro de ligne, ordonnée: le numéro du mois
+  geom_point(alpha = 0.5) +
+  scale_y_continuous(breaks = 1:12, labels = levels(feux$month)) +
+  labs(title = "Mois correspondant à chaque ligne du fichier",
+       x = "Numéro de ligne dans le fichier", y = "Mois")
+#les points montaient régulièrement de gauche à droite = le fichier serait trié par date; un nuage désordonné indiquerait le contraire.
+```
